@@ -76,6 +76,7 @@ object ChromeEnvironmentBridge {
 
                 // ── 2. Polyfill navigator.userAgentData for Android WebView ─────────
                 // Always define authentic Chrome brands on userAgentData (removes "Android WebView" leak that blocks Google Login)
+                // Respect active Desktop Mode so navigator.userAgentData stays consistent with HTTP Sec-CH-UA headers.
                 try {
                     var ua = navigator.userAgent || '';
                     var match = ua.match(/Chrome\/([0-9]+)/);
@@ -83,30 +84,64 @@ object ChromeEnvironmentBridge {
                     var fullMatch = ua.match(/Chrome\/([0-9.]+)/);
                     var chromeFull = fullMatch ? fullMatch[1] : '131.0.0.0';
 
+                    var isDesktopEnv = false;
+                    try {
+                        if (window.OnyxShieldBridge && typeof window.OnyxShieldBridge.isDesktopModeActive === 'function') {
+                            isDesktopEnv = !!window.OnyxShieldBridge.isDesktopModeActive(location.href);
+                        }
+                    } catch (_) {}
+                    if (!isDesktopEnv) {
+                        isDesktopEnv = !/Android|Mobile|iPhone|iPad/i.test(ua) && /(Windows NT|Macintosh|X11|CrOS)/i.test(ua);
+                    }
+
                     var brands = [
                         { brand: 'Chromium', version: chromeMajor },
                         { brand: 'Not=A?Brand', version: '24' },
                         { brand: 'Google Chrome', version: chromeMajor }
                     ];
 
+                    var envPlatform = 'Android';
+                    var envArch = 'arm';
+                    var envPlatformVer = '14.0.0';
+                    if (isDesktopEnv) {
+                        if (/Macintosh|Mac OS X/i.test(ua)) {
+                            envPlatform = 'macOS';
+                            envArch = 'arm';
+                            envPlatformVer = '';
+                        } else if (/CrOS/i.test(ua)) {
+                            envPlatform = 'Chrome OS';
+                            envArch = 'x86';
+                            envPlatformVer = '';
+                        } else if (/Linux/i.test(ua) && !/Android/i.test(ua)) {
+                            envPlatform = 'Linux';
+                            envArch = 'x86';
+                            envPlatformVer = '';
+                        } else {
+                            envPlatform = 'Windows';
+                            envArch = 'x86';
+                            envPlatformVer = '15.0.0';
+                        }
+                    }
+
                     var uaData = {
                         brands: brands,
-                        mobile: true,
-                        platform: 'Android',
+                        mobile: !isDesktopEnv,
+                        platform: envPlatform,
                         getHighEntropyValues: makeNative(function(hints) {
                             return Promise.resolve({
-                                architecture: 'arm',
+                                architecture: envArch,
                                 bitness: '64',
                                 brands: brands,
-                                mobile: true,
+                                fullVersionList: brands,
+                                mobile: !isDesktopEnv,
                                 model: '',
-                                platform: 'Android',
-                                platformVersion: '14.0.0',
+                                platform: envPlatform,
+                                platformVersion: envPlatformVer,
                                 uaFullVersion: chromeFull
                             });
                         }, 'getHighEntropyValues'),
                         toJSON: makeNative(function() {
-                            return { brands: brands, mobile: true, platform: 'Android' };
+                            return { brands: brands, mobile: !isDesktopEnv, platform: envPlatform };
                         }, 'toJSON')
                     };
 

@@ -98,10 +98,10 @@ class ShieldBridge(
         val wv = webViewRef?.get()
         // Never call wv.url directly on the background JavaBridge thread (violates WebViewChromium.checkThread()).
         // Read thread-safe @Volatile fields currentLoadedUrl / pendingMainFrameUrl / isDesktopMode instead.
-        val target = domainOrUrl?.takeIf { it.isNotBlank() }
-            ?: wv?.currentLoadedUrl?.takeIf { it.isNotBlank() }
-            ?: wv?.pendingMainFrameUrl
-        if (!target.isNullOrBlank() && !BrowserWebView.isSyntheticOrDataUrl(target)) {
+        val target = domainOrUrl?.takeIf { it.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(it) }
+            ?: wv?.currentLoadedUrl?.takeIf { it.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(it) }
+            ?: wv?.pendingMainFrameUrl?.takeIf { it.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(it) }
+        if (!target.isNullOrBlank()) {
             val key = preferences.getCanonicalDesktopKey(target)
             if (key.isNotBlank()) {
                 val siteState = preferences.getSiteDesktopModeState(key)
@@ -109,7 +109,13 @@ class ShieldBridge(
                 if (siteState == com.onyx.browser.data.preferences.SitePermissionState.BLOCKED) return false
             }
         }
-        return wv?.isDesktopMode ?: (!target.isNullOrBlank() && preferences.getEffectiveDesktopMode(target))
+        return wv?.isDesktopMode
+            ?: if (!target.isNullOrBlank()) {
+                preferences.getEffectiveDesktopMode(target)
+            } else {
+                preferences.isDesktopMode ||
+                    preferences.userAgentSpoofTemplate in com.onyx.browser.web.UserAgentManager.DESKTOP_KEYS
+            }
     }
 
     @JavascriptInterface

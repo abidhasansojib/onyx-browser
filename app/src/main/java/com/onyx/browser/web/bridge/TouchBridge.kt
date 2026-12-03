@@ -152,6 +152,7 @@ class TouchBridge {
                 var __touchStartX = 0;
                 var __lastTouchY = 0;
                 var __scrollableTarget = null;
+                var __isTouching = false;
                 var __ptrBlockedForGesture = false;
                 var __clearTimer = null;
 
@@ -192,13 +193,15 @@ class TouchBridge {
                     return overflowY === 'scroll' || overflowY === 'auto' || overflowY === 'overlay';
                 }
 
+                // Use > 1 CSS px tolerance so fractional DPR subpixel scroll offsets (e.g. 0.333px)
+                // at the top of a page never falsely block pull-to-refresh.
                 function isDocumentScrolled() {
                     try {
-                        if ((window.scrollY && window.scrollY > 0) ||
-                            (window.pageYOffset && window.pageYOffset > 0) ||
-                            (document.scrollingElement && document.scrollingElement.scrollTop > 0) ||
-                            (document.documentElement && document.documentElement.scrollTop > 0) ||
-                            (document.body && document.body.scrollTop > 0)) {
+                        if ((window.scrollY && window.scrollY > 1) ||
+                            (window.pageYOffset && window.pageYOffset > 1) ||
+                            (document.scrollingElement && document.scrollingElement.scrollTop > 1) ||
+                            (document.documentElement && document.documentElement.scrollTop > 1) ||
+                            (document.body && document.body.scrollTop > 1)) {
                             return true;
                         }
                     } catch (_) {}
@@ -208,7 +211,7 @@ class TouchBridge {
                 function isDocumentOrActiveContainerScrolled() {
                     try {
                         if (isDocumentScrolled()) return true;
-                        if (__scrollableTarget && __scrollableTarget.isConnected && __scrollableTarget.scrollTop > 0) {
+                        if (__scrollableTarget && __scrollableTarget.isConnected && __scrollableTarget.scrollTop > 1) {
                             return true;
                         }
                     } catch (_) {}
@@ -226,7 +229,7 @@ class TouchBridge {
                                 var node = path[i];
                                 if (!node || !(node instanceof HTMLElement)) continue;
                                 if (node === document.body || node === document.documentElement) {
-                                    if (node.scrollTop > 0) return node;
+                                    if (node.scrollTop > 1) return node;
                                     continue;
                                 }
                                 var s = window.getComputedStyle(node);
@@ -241,7 +244,7 @@ class TouchBridge {
                     while (p && p !== document.documentElement) {
                         try {
                             if (p === document.body) {
-                                if (p.scrollTop > 0) return p;
+                                if (p.scrollTop > 1) return p;
                                 break;
                             }
                             var s2 = window.getComputedStyle(p);
@@ -267,7 +270,8 @@ class TouchBridge {
 
                         var docStyle = window.getComputedStyle(document.documentElement);
                         var bodyStyle = document.body ? window.getComputedStyle(document.body) : null;
-                        if (docStyle.overflowY === 'hidden' || (bodyStyle && bodyStyle.overflowY === 'hidden')) {
+                        var bodyIsScrollable = !!(bodyStyle && isScrollableOverflow(bodyStyle.overflowY) && document.body.scrollHeight > document.body.clientHeight + 1);
+                        if ((docStyle.overflowY === 'hidden' && !bodyIsScrollable) || (bodyStyle && bodyStyle.overflowY === 'hidden')) {
                             return true;
                         }
                         var docOverscroll = docStyle.overscrollBehaviorY || docStyle.overscrollBehavior;
@@ -282,32 +286,34 @@ class TouchBridge {
                                 if (!node || !(node instanceof HTMLElement)) continue;
                                 var tag = (node.tagName || '').toLowerCase();
                                 if (tag === 'video' || tag === 'audio') return true;
-                                if (node.scrollTop > 0) return true;
+                                if ((node === document.body || node === document.documentElement) && node.scrollTop > 1) return true;
                                 var s = window.getComputedStyle(node);
                                 var ob = s.overscrollBehaviorY || s.overscrollBehavior;
                                 if (ob === 'none' || ob === 'contain') return true;
                                 if (isScrollableOverflow(s.overflowY) &&
-                                    node.scrollHeight > node.clientHeight + 1 && node.scrollTop > 0) {
+                                    node.scrollHeight > node.clientHeight + 1 && node.scrollTop > 1) {
                                     return true;
                                 }
                             }
                         }
 
                         if (el) {
-                            if (el.closest('video, audio, [role="feed"], [data-pagelet*="Reel"], [aria-label*="Reel"], [class*="reel" i], [class*="Reel"], [class*="Shorts" i], [class*="shorts" i]')) {
+                            if (el.closest('video, audio, [data-pagelet*="Reel"], [aria-label*="Reel"], ytd-reel-video-renderer, reel-player-overlay-renderer')) {
                                 return true;
                             }
                             var p = el;
                             while (p) {
-                                if (p.scrollTop > 0) return true;
-                                if (p === document.body || p === document.documentElement) break;
+                                if (p === document.body || p === document.documentElement) {
+                                    if (p.scrollTop > 1) return true;
+                                    break;
+                                }
                                 var s2 = window.getComputedStyle(p);
                                 var ob2 = s2.overscrollBehaviorY || s2.overscrollBehavior;
                                 if (ob2 === 'none' || ob2 === 'contain') {
                                     return true;
                                 }
                                 if (isScrollableOverflow(s2.overflowY) &&
-                                    p.scrollHeight > p.clientHeight + 1 && p.scrollTop > 0) {
+                                    p.scrollHeight > p.clientHeight + 1 && p.scrollTop > 1) {
                                     return true;
                                 }
                                 p = p.parentElement;
@@ -337,14 +343,18 @@ class TouchBridge {
 
                 // Passive capturing scroll listener keeps native isPullToRefreshAllowed synchronized
                 // in real time across document and inner SPA scroll containers BEFORE the next touchstart.
+                // Momentum scrolls settling back to y=0 after touchend always re-allow PTR.
                 window.addEventListener('scroll', function(e) {
                     try {
                         var t = e && e.target;
-                        var targetScrolled = (t && t !== document && t !== window && typeof t.scrollTop === 'number' && t.scrollTop > 0);
+                        var targetScrolled = (t && t !== document && t !== window && typeof t.scrollTop === 'number' && t.scrollTop > 1);
                         if (targetScrolled || isDocumentOrActiveContainerScrolled() || isErudaExpanded()) {
-                            __ptrBlockedForGesture = true;
+                            if (__isTouching) {
+                                __ptrBlockedForGesture = true;
+                            }
                             sendPtrAllowed(false);
-                        } else if (!__ptrBlockedForGesture) {
+                        } else if (!__isTouching || !__ptrBlockedForGesture) {
+                            __ptrBlockedForGesture = false;
                             sendPtrAllowed(true);
                         }
                     } catch (_) {}
@@ -356,6 +366,7 @@ class TouchBridge {
                             clearTimeout(__clearTimer);
                             __clearTimer = null;
                         }
+                        __isTouching = true;
                         __scrollableTarget = null;
                         if (!e.touches || e.touches.length === 0) return;
                         if (e.touches.length > 1) {
@@ -458,8 +469,11 @@ class TouchBridge {
                             return;
                         }
 
-                        // Any upward movement (scrolling down the page) or dominant horizontal swipe blocks PTR for the entire gesture
-                        if (deltaY < -4 || stepY < -4 || (Math.abs(deltaX) > 6 && Math.abs(deltaX) > Math.abs(deltaY))) {
+                        // Any net upward movement (scrolling down the page) or dominant horizontal swipe
+                        // before a downward drag has committed blocks PTR for the entire gesture.
+                        if (deltaY < -8 ||
+                            (deltaY < 16 && stepY < -8) ||
+                            (deltaY < 16 && Math.abs(deltaX) > 10 && Math.abs(deltaX) > Math.abs(deltaY))) {
                             __ptrBlockedForGesture = true;
                             sendPtrAllowed(false);
                         }
@@ -467,6 +481,7 @@ class TouchBridge {
                 }, { passive: true, capture: true });
 
                 function handleTouchFinish() {
+                    __isTouching = false;
                     __ptrBlockedForGesture = false;
                     var isScrolled = isDocumentOrActiveContainerScrolled();
                     __scrollableTarget = null;

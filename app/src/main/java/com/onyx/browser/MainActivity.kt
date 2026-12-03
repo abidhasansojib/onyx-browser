@@ -178,6 +178,8 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
             if (::toolbarLayoutDelegate.isInitialized) toolbarLayoutDelegate.lastAddressBarAtBottom = value
         }
     private var lastStatusBarTopInset: Int = 0
+    private var lastGlobalDesktopMode: Boolean? = null
+    private var lastUserAgentSpoofTemplate: String? = null
     private var ptrTouchDownX: Float = 0f
     private var ptrTouchDownY: Float = 0f
     private var ptrLastMoveY: Float = 0f
@@ -205,6 +207,9 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
             ptrTouchDownY = ev.rawY
             ptrLastMoveY = ev.rawY
             ptrIsInTouchMove = false
+            // Reset WebView's per-touch scroll flag BEFORE SwipeRefreshLayout.onInterceptTouchEvent(ACTION_DOWN)
+            // runs, so a previous scroll settling to y=0 never blocks SwipeRefreshLayout from recording mInitialDownY.
+            wv?.beginTouchGestureForPtr()
             val url = (wv?.url ?: "").lowercase()
             // On ACTION_DOWN, check synchronous native top-of-page state so SwipeRefreshLayout always
             // runs its ACTION_DOWN branch to record a fresh mInitialDownY (preventing stale mInitialDownY).
@@ -227,22 +232,26 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
             val dxFromDown = ev.rawX - ptrTouchDownX
             val dyStep = ev.rawY - ptrLastMoveY
             ptrLastMoveY = ev.rawY
+            // Check synchronous native scroll state here. Do NOT permanently latch async TouchBridge
+            // state into ptrDisarmedForGesture on early ACTION_MOVE (before JS touchstart IPC arrives);
+            // TouchBridge's isPullToRefreshAllowed is checked live in setOnChildScrollUpCallback.
             if (wv == null ||
                 wv.scrollY > 0 ||
                 wv.canScrollVertically(-1) ||
-                wv.hasScrolledDuringCurrentTouch ||
-                !wv.touchBridge.isPullToRefreshAllowed
+                wv.hasScrolledDuringCurrentTouch
             ) {
                 ptrDisarmedForGesture = true
             }
-            // Any upward swipe (scrolling down the page) or horizontal drag permanently disarms PTR for this gesture
+            // Any net upward swipe (scrolling down the page) or dominant horizontal drag permanently
+            // disarms PTR for this gesture; upward step checks only apply before a downward drag commits.
             if (dyFromDown < -ptrTouchSlop ||
-                dyStep < -ptrTouchSlop ||
+                (dyFromDown <= ptrTouchSlop && dyStep < -ptrTouchSlop) ||
                 (kotlin.math.abs(dxFromDown) > ptrTouchSlop && kotlin.math.abs(dxFromDown) > kotlin.math.abs(dyFromDown))
             ) {
                 ptrDisarmedForGesture = true
             }
         } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            wv?.endTouchGestureForPtr()
             ptrIsInTouchMove = false
             ptrGestureStartedAtTop = false
             ptrDisarmedForGesture = false
@@ -3088,10 +3097,42 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
 
         // 4. Sync webview settings
         isSystemDialogOrChooserPending = false
+        val currentGlobalDesktopMode = preferences.isDesktopMode
+        val currentSpoofTemplate = preferences.userAgentSpoofTemplate
+        val globalDesktopChanged = lastGlobalDesktopMode != null && lastGlobalDesktopMode != currentGlobalDesktopMode
+        val spoofTemplateChanged = lastUserAgentSpoofTemplate != null && lastUserAgentSpoofTemplate != currentSpoofTemplate
+        lastGlobalDesktopMode = currentGlobalDesktopMode
+        lastUserAgentSpoofTemplate = currentSpoofTemplate
+
         val wv = tabManager.getActiveWebView()
         wv?.onResume()
-        wv?.applyUserAgentForUrl(wv.url ?: "")
         if (wv != null) {
+            val prevDesktop = wv.isDesktopMode
+            if (globalDesktopChanged || spoofTemplateChanged) {
+                wv.resetDesktopModeExplicitOverride()
+            }
+            val currentUrl = wv.url ?: ""
+            val key = preferences.getCanonicalDesktopKey(currentUrl)
+            val siteState = if (key.isNotBlank()) {
+                preferences.getSiteDesktopModeState(key)
+            } else {
+                com.onyx.browser.data.preferences.SitePermissionState.ASK
+            }
+            val expectedDesktop = when {
+                siteState == com.onyx.browser.data.preferences.SitePermissionState.ALLOWED -> true
+                siteState == com.onyx.browser.data.preferences.SitePermissionState.BLOCKED -> false
+                wv.isDesktopModeExplicitlyToggled -> wv.isDesktopMode
+                else -> currentGlobalDesktopMode || currentSpoofTemplate in com.onyx.browser.web.UserAgentManager.DESKTOP_KEYS
+            }
+            val shouldForceRefresh = (expectedDesktop != prevDesktop || spoofTemplateChanged) &&
+                currentUrl.isNotBlank() &&
+                !BrowserWebView.isSyntheticOrDataUrl(currentUrl)
+            val targetUrl = if (expectedDesktop != prevDesktop && currentUrl.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(currentUrl)) {
+                if (expectedDesktop) wv.resolveDesktopUrl(currentUrl) else wv.resolveMobileUrl(currentUrl)
+            } else {
+                currentUrl
+            }
+            wv.applyUserAgentForUrl(targetUrl, forceRefreshLayout = shouldForceRefresh)
             wv.applyCookieSettings()
             if (::browserViewModel.isInitialized) {
                 browserViewModel.updateNavigationState(
@@ -3175,6 +3216,7 @@ class MainActivity : AppCompatActivity(), TabActionCallback {
             if (webView.isDesktopMode) {
                 val newScale = com.onyx.browser.web.DesktopModeManager.calculateDesktopScalePercent(this)
                 webView.setInitialScale(newScale)
+                com.onyx.browser.web.DesktopModeManager.enforceDesktopViewport(webView)
             }
         }
     }

@@ -27,16 +27,26 @@ object DesktopModeManager {
     const val DEFAULT_DESKTOP_WIDTH = 980
 
     /**
-     * Calculates the initial zoom percentage for WebView.setInitialScale() based on the device's
-     * screen width in dp relative to [targetWidth].
+     * Calculates the initial zoom percentage for WebView.setInitialScale() so that a
+     * [targetWidth] CSS-pixel desktop viewport fits cleanly across the device display width.
      *
-     * Example: On a 392dp mobile display with a 980px desktop width:
-     *   scale = (392 / 980) * 100 = 40%
+     * In Chromium Android WebView (`aw_settings.cc`), `setInitialScale(percent)` maps to:
+     *   `page_scale_factor = percent / (dip_scale * 100.0f)`
+     *
+     * To achieve `page_scale_factor = min(1.0, screenWidthDp / targetWidth)`:
+     *   `percent = min(density * 100, (widthPixels / targetWidth) * 100)`
+     *
+     * Example (1080px phone, density = 3.0 -> 360dp):
+     *   percent = (1080 / 980) * 100 = 110 -> page_scale_factor = 110 / 300 = 0.367 (980px fits 360dp).
+     * Example (2560px tablet, density = 2.0 -> 1280dp):
+     *   percent = min(200, 261) = 200 -> page_scale_factor = 200 / 200 = 1.0 (no upscaling).
      */
     fun calculateDesktopScalePercent(context: Context, targetWidth: Int = DEFAULT_DESKTOP_WIDTH): Int {
         val displayMetrics = context.resources.displayMetrics
-        val screenWidthDp = displayMetrics.widthPixels / displayMetrics.density
-        return ((screenWidthDp / targetWidth.toFloat()) * 100).toInt().coerceIn(20, 100)
+        val density = displayMetrics.density.coerceAtLeast(1f)
+        val maxScalePercent = (density * 100f).toInt().coerceAtLeast(100)
+        val fitWidthPercent = ((displayMetrics.widthPixels / targetWidth.toFloat()) * 100f).toInt()
+        return fitWidthPercent.coerceIn(25, maxScalePercent)
     }
 
     @Volatile
@@ -189,9 +199,13 @@ object DesktopModeManager {
 
             function isDesktopModeActive() {
                 try {
-                    if (window.OnyxShieldBridge && window.OnyxShieldBridge.isDesktopModeActive) {
-                        return window.OnyxShieldBridge.isDesktopModeActive(window.location.href);
+                    if (window.OnyxShieldBridge && typeof window.OnyxShieldBridge.isDesktopModeActive === 'function') {
+                        return !!window.OnyxShieldBridge.isDesktopModeActive(window.location.href);
                     }
+                } catch (e) {}
+                try {
+                    var ua = navigator.userAgent || '';
+                    return !/Android|Mobile|iPhone|iPad/i.test(ua) && /(Windows NT|Macintosh|X11|CrOS)/i.test(ua);
                 } catch (e) {}
                 return false;
             }
@@ -200,46 +214,79 @@ object DesktopModeManager {
                 if (window.__onyxDesktopModeInjected) return;
                 window.__onyxDesktopModeInjected = true;
 
-                // ── 1. Spoof Client Hints (navigator.userAgentData) ─────────────────────────
+                var uaStr = navigator.userAgent || '';
+                var majorMatch = uaStr.match(/Chrome\/([0-9]+)/);
+                var fullMatch = uaStr.match(/Chrome\/([0-9.]+)/);
+                var chromeMajor = majorMatch ? majorMatch[1] : '$major';
+                var chromeFull = fullMatch ? fullMatch[1] : '$ver';
+
+                var spoofPlatform = 'Windows';
+                var spoofNavPlatform = 'Win32';
+                var spoofArch = 'x86';
+                var spoofPlatformVersion = '15.0.0';
+                if (/Macintosh|Mac OS X/i.test(uaStr)) {
+                    spoofPlatform = 'macOS';
+                    spoofNavPlatform = 'MacIntel';
+                    spoofArch = 'arm';
+                    spoofPlatformVersion = '';
+                } else if (/CrOS/i.test(uaStr)) {
+                    spoofPlatform = 'Chrome OS';
+                    spoofNavPlatform = 'Linux x86_64';
+                    spoofPlatformVersion = '';
+                } else if (/Linux/i.test(uaStr) && !/Android/i.test(uaStr)) {
+                    spoofPlatform = 'Linux';
+                    spoofNavPlatform = 'Linux x86_64';
+                    spoofPlatformVersion = '';
+                }
+
+                // ── 1. Spoof Client Hints (navigator.userAgentData & Navigator.prototype) ──
                 try {
-                    if (navigator.userAgentData) {
-                        var desktopBrands = [
-                            { brand: 'Chromium', version: '$major' },
-                            { brand: 'Google Chrome', version: '$major' },
-                            { brand: 'Not_A Brand', version: '24' }
-                        ];
-                        var desktopUaData = {
-                            mobile: false,
-                            platform: 'Windows',
-                            brands: desktopBrands,
-                            getHighEntropyValues: function(hints) {
-                                return Promise.resolve({
-                                    mobile: false,
-                                    platform: 'Windows',
-                                    platformVersion: '15.0.0',
-                                    architecture: 'x86',
-                                    bitness: '64',
-                                    model: '',
-                                    uaFullVersion: '$ver',
-                                    fullVersionList: desktopBrands
-                                });
-                            },
-                            toJSON: function() {
-                                return { mobile: false, platform: 'Windows', brands: desktopBrands };
-                            }
-                        };
-                        Object.defineProperty(navigator, 'userAgentData', {
-                            get: function() { return desktopUaData; },
-                            configurable: true,
-                            enumerable: true
-                        });
+                    var desktopBrands = [
+                        { brand: 'Chromium', version: chromeMajor },
+                        { brand: 'Google Chrome', version: chromeMajor },
+                        { brand: 'Not=A?Brand', version: '24' }
+                    ];
+                    var desktopUaData = {
+                        mobile: false,
+                        platform: spoofPlatform,
+                        brands: desktopBrands,
+                        getHighEntropyValues: function(hints) {
+                            return Promise.resolve({
+                                mobile: false,
+                                platform: spoofPlatform,
+                                platformVersion: spoofPlatformVersion,
+                                architecture: spoofArch,
+                                bitness: '64',
+                                model: '',
+                                uaFullVersion: chromeFull,
+                                brands: desktopBrands,
+                                fullVersionList: desktopBrands
+                            });
+                        },
+                        toJSON: function() {
+                            return { mobile: false, platform: spoofPlatform, brands: desktopBrands };
+                        }
+                    };
+                    Object.defineProperty(navigator, 'userAgentData', {
+                        get: function() { return desktopUaData; },
+                        configurable: true,
+                        enumerable: true
+                    });
+                    if (window.Navigator && window.Navigator.prototype) {
+                        try {
+                            Object.defineProperty(window.Navigator.prototype, 'userAgentData', {
+                                get: function() { return desktopUaData; },
+                                configurable: true,
+                                enumerable: true
+                            });
+                        } catch (_) {}
                     }
                 } catch (e) {}
 
                 // ── 2. Spoof navigator.platform ─────────────────────────────────────────────
                 try {
                     Object.defineProperty(navigator, 'platform', {
-                        get: function() { return 'Win32'; },
+                        get: function() { return spoofNavPlatform; },
                         configurable: true,
                         enumerable: true
                     });
