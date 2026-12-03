@@ -498,22 +498,10 @@ class TabCoordinator(
             webView = BrowserWebView(context).apply {
                 tabId = tab.id
                 setIncognitoMode(tab.isIncognito)
-                val savedDesktopMode = tabDesktopModeStates[tab.id]
-                val wasExplicit = tabDesktopModeExplicitToggles[tab.id] == true
-                if (savedDesktopMode != null && wasExplicit) {
-                    setDesktopMode(savedDesktopMode, tab.url)
-                } else {
-                    val parentWv = tab.parentId?.let { webViewPool[it] }
-                    if (parentWv != null && parentWv.isDesktopModeExplicitlyToggled) {
-                        setDesktopMode(parentWv.isDesktopMode, tab.url)
-                        recordTabDesktopMode(tab.id, parentWv.isDesktopMode)
-                    } else if (tab.url.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(tab.url)) {
-                        val prefs = com.onyx.browser.data.preferences.BrowserPreferences.getInstance(context)
-                        val key = prefs.getCanonicalDesktopKey(tab.url)
-                        if (key.isNotBlank() && prefs.getEffectiveDesktopMode(key)) {
-                            setDesktopMode(true, tab.url)
-                        }
-                    }
+                // Strictly resolve desktop mode from this tab URL's canonical base domain (never inherit
+                // another domain's desktop mode from a parent tab or mutate global site preferences here).
+                if (tab.url.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(tab.url)) {
+                    applyUserAgentForUrl(tab.url, forceRefreshLayout = false)
                 }
             }
             webViewPool[tab.id] = webView

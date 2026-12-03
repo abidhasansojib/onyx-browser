@@ -67,6 +67,8 @@ open class BrowserWebViewClient(
     private var pendingMainFrameUrl: String? = null
     @Volatile
     private var isMainFrameDocumentLoaded: Boolean = false
+    @Volatile
+    private var lastDesktopSwitchUrl: String? = null
 
     private fun checkAndBreakRedirectLoop(view: WebView?, url: String): Boolean =
         externalNavigationHandler.checkAndBreakRedirectLoop(view, url)
@@ -692,7 +694,14 @@ open class BrowserWebViewClient(
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
         if (request == null) return false
         val uri = request.url ?: return false
-        return handleUrlLoading(view, uri, request.isForMainFrame, request.hasGesture(), request.isRedirect)
+        return handleUrlLoading(
+            view = view,
+            uri = uri,
+            isForMainFrame = request.isForMainFrame,
+            hasGesture = request.hasGesture(),
+            isRedirect = request.isRedirect,
+            method = request.method ?: "GET"
+        )
     }
 
     @Deprecated("Deprecated in Java", ReplaceWith("handleUrlLoading(view, Uri.parse(url), true)"))
@@ -706,7 +715,8 @@ open class BrowserWebViewClient(
         uri: Uri,
         isForMainFrame: Boolean,
         hasGesture: Boolean = true,
-        isRedirect: Boolean = false
+        isRedirect: Boolean = false,
+        method: String = "GET"
     ): Boolean {
         return try {
             val url = uri.toString()
@@ -723,6 +733,7 @@ open class BrowserWebViewClient(
                 }
             }
 
+            var desktopModeSwitched = false
             if (isForMainFrame && url.isNotBlank() && !isSyntheticOrDataUrl(url)) {
                 if (checkAndBreakRedirectLoop(view, url)) {
                     return true
@@ -730,9 +741,11 @@ open class BrowserWebViewClient(
                 pendingMainFrameUrl = url
                 isMainFrameDocumentLoaded = false
                 (view as? BrowserWebView)?.let {
+                    val prevDesktop = it.isDesktopMode
                     it.pendingMainFrameUrl = url
                     it.isMainFrameDocumentLoaded = false
                     it.applyUserAgentForUrl(url)
+                    desktopModeSwitched = (it.isDesktopMode != prevDesktop)
                 }
             }
 
@@ -937,11 +950,8 @@ open class BrowserWebViewClient(
             if (!ExternalNavigationHandler.isCustomExternalScheme(scheme)) {
                 // If "Open links in app" is enabled, check if there's a specialized app for this HTTP link
                 if (isForMainFrame && preferences.isOpenLinksInAppEnabled && (scheme == "http" || scheme == "https")) {
-                    if (externalNavigationHandler.consumeBypassUrl(url, normalizedUrl)) {
-                        // User chose "Stay in Onyx" for this URL — let WebView proceed directly
-                        return false
-                    }
-                    if (tryOpenAppForHttpLink(view, uri, url)) {
+                    val bypassed = externalNavigationHandler.consumeBypassUrl(url, normalizedUrl)
+                    if (!bypassed && tryOpenAppForHttpLink(view, uri, url)) {
                         val onyxWv = view as? BrowserWebView
                         if (onyxWv != null && onyxWv.isPopupTab && (onyxWv.isPopupPendingDisplay || !onyxWv.canGoBack())) {
                             onyxWv.post {
@@ -950,6 +960,18 @@ open class BrowserWebViewClient(
                         }
                         return true
                     }
+                }
+                // When crossing between a Desktop-mode domain and a Mobile-mode domain on a top-level
+                // GET link click, re-dispatch via loadUrl() so the first HTTP request carries the new
+                // User-Agent, Sec-CH-UA-Mobile Client Hints, and initialScale instead of the old page's UA.
+                val onyxWv = view as? BrowserWebView
+                if (onyxWv != null && desktopModeSwitched && isForMainFrame && !isRedirect &&
+                    method.equals("GET", ignoreCase = true) && (scheme == "http" || scheme == "https") &&
+                    url != lastDesktopSwitchUrl
+                ) {
+                    lastDesktopSwitchUrl = url
+                    onyxWv.post { onyxWv.loadUrl(url) }
+                    return true
                 }
                 return false
             }
@@ -1444,6 +1466,7 @@ open class BrowserWebViewClient(
                 }
             }
             if (!isSyntheticError && !isSyntheticData && (url.startsWith("http://") || url.startsWith("https://"))) {
+                lastDesktopSwitchUrl = null
                 onyxWv?.lastFailingUrl = null
                 isMainFrameDocumentLoaded = true
                 pendingMainFrameUrl = null

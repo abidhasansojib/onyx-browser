@@ -689,21 +689,27 @@ class BrowserWebView @JvmOverloads constructor(
     }
 
     /**
-     * Returns true if desktop mode is active for this tab and current website.
-     * Takes into account explicit per-site rules, canonical domain overrides, and tab state.
+     * Returns true if desktop mode is active for the current website's canonical base domain
+     * (e.g. *.google.com -> google.com), falling back to global desktop settings when no per-site rule exists.
      */
     fun isDesktopModeEnabledForCurrentPage(): Boolean {
-        val targetUrl = url ?: pendingMainFrameUrl ?: ""
-        if (targetUrl.isNotBlank() && !isSyntheticOrDataUrl(targetUrl)) {
-            val prefs = com.onyx.browser.data.preferences.BrowserPreferences.getInstance(context)
+        val prefs = com.onyx.browser.data.preferences.BrowserPreferences.getInstance(context)
+        val targetUrl = url?.takeIf { it.isNotBlank() && !isSyntheticOrDataUrl(it) }
+            ?: pendingMainFrameUrl?.takeIf { it.isNotBlank() && !isSyntheticOrDataUrl(it) }
+            ?: currentLoadedUrl?.takeIf { it.isNotBlank() && !isSyntheticOrDataUrl(it) }
+            ?: ""
+        if (targetUrl.isNotBlank()) {
             val key = prefs.getCanonicalDesktopKey(targetUrl)
             if (key.isNotBlank()) {
-                val siteState = prefs.getSiteDesktopModeState(key)
-                if (siteState == com.onyx.browser.data.preferences.SitePermissionState.ALLOWED) return true
-                if (siteState == com.onyx.browser.data.preferences.SitePermissionState.BLOCKED) return false
+                return when (prefs.getSiteDesktopModeState(key)) {
+                    com.onyx.browser.data.preferences.SitePermissionState.ALLOWED -> true
+                    com.onyx.browser.data.preferences.SitePermissionState.BLOCKED -> false
+                    com.onyx.browser.data.preferences.SitePermissionState.ASK ->
+                        prefs.isDesktopMode || prefs.userAgentSpoofTemplate in UserAgentManager.DESKTOP_KEYS
+                }
             }
         }
-        return isDesktopMode
+        return prefs.isDesktopMode || prefs.userAgentSpoofTemplate in UserAgentManager.DESKTOP_KEYS
     }
 
     fun isDesktopModeEnabled(): Boolean = isDesktopModeEnabledForCurrentPage()
@@ -912,13 +918,14 @@ class BrowserWebView @JvmOverloads constructor(
         }
 
         val siteState = if (key != null) prefs.getSiteDesktopModeState(key) else com.onyx.browser.data.preferences.SitePermissionState.ASK
-        val wantsDesktop = when {
-            siteState == com.onyx.browser.data.preferences.SitePermissionState.ALLOWED -> true
-            siteState == com.onyx.browser.data.preferences.SitePermissionState.BLOCKED -> false
-            isDesktopModeExplicitlyToggled -> isDesktopMode
-            else -> prefs.isDesktopMode || prefs.userAgentSpoofTemplate in UserAgentManager.DESKTOP_KEYS
+        val wantsDesktop = when (siteState) {
+            com.onyx.browser.data.preferences.SitePermissionState.ALLOWED -> true
+            com.onyx.browser.data.preferences.SitePermissionState.BLOCKED -> false
+            com.onyx.browser.data.preferences.SitePermissionState.ASK ->
+                prefs.isDesktopMode || prefs.userAgentSpoofTemplate in UserAgentManager.DESKTOP_KEYS
         }
         isDesktopMode = wantsDesktop
+        isDesktopModeExplicitlyToggled = (siteState != com.onyx.browser.data.preferences.SitePermissionState.ASK)
         
         val targetUa = if (wantsDesktop) {
             if (prefs.userAgentSpoofTemplate in UserAgentManager.DESKTOP_KEYS) {

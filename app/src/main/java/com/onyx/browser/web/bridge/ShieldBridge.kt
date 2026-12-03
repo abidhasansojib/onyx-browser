@@ -97,20 +97,24 @@ class ShieldBridge(
     fun isDesktopModeActive(domainOrUrl: String?): Boolean {
         val wv = webViewRef?.get()
         // Never call wv.url directly on the background JavaBridge thread (violates WebViewChromium.checkThread()).
-        // Read thread-safe @Volatile fields currentLoadedUrl / pendingMainFrameUrl / isDesktopMode instead.
-        val target = domainOrUrl?.takeIf { it.isNotBlank() }
-            ?: wv?.currentLoadedUrl?.takeIf { it.isNotBlank() }
-            ?: wv?.pendingMainFrameUrl
-        if (!target.isNullOrBlank() && !BrowserWebView.isSyntheticOrDataUrl(target)) {
+        // Strictly resolve from the target URL's canonical base domain so one domain's desktop toggle
+        // never leaks into another domain (e.g. *.google.com -> github.com).
+        val target = domainOrUrl?.takeIf { it.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(it) }
+            ?: wv?.currentLoadedUrl?.takeIf { it.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(it) }
+            ?: wv?.pendingMainFrameUrl?.takeIf { it.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(it) }
+        val globalDesktop = preferences.isDesktopMode ||
+            preferences.userAgentSpoofTemplate in com.onyx.browser.web.UserAgentManager.DESKTOP_KEYS
+        if (!target.isNullOrBlank()) {
             val key = preferences.getCanonicalDesktopKey(target)
             if (key.isNotBlank()) {
-                val siteState = preferences.getSiteDesktopModeState(key)
-                if (siteState == com.onyx.browser.data.preferences.SitePermissionState.ALLOWED) return true
-                if (siteState == com.onyx.browser.data.preferences.SitePermissionState.BLOCKED) return false
+                return when (preferences.getSiteDesktopModeState(key)) {
+                    com.onyx.browser.data.preferences.SitePermissionState.ALLOWED -> true
+                    com.onyx.browser.data.preferences.SitePermissionState.BLOCKED -> false
+                    com.onyx.browser.data.preferences.SitePermissionState.ASK -> globalDesktop
+                }
             }
         }
-        return wv?.isDesktopMode
-            ?: if (!target.isNullOrBlank()) preferences.getEffectiveDesktopMode(target) else preferences.isDesktopMode
+        return globalDesktop
     }
 
     @JavascriptInterface
