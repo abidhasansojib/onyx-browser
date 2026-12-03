@@ -113,6 +113,7 @@ class TouchBridge {
                     }
                     "cleared" -> {
                         lastTouchedElement = TouchedElement()
+                        isPullToRefreshAllowed = true
                     }
                 }
             } catch (_: Throwable) {}
@@ -150,11 +151,8 @@ class TouchBridge {
                 // Per-gesture state for direction-aware pull-to-refresh gating
                 var __touchStartY = 0;
                 var __touchStartX = 0;
-                var __lastTouchY = 0;
                 var __scrollableTarget = null;
-                var __isTouching = false;
-                var __ptrBlockedForGesture = false;
-                var __clearTimer = null;
+                var __directionLocked = false;
 
                 function isErudaExpanded() {
                     try {
@@ -189,35 +187,6 @@ class TouchBridge {
                     return false;
                 }
 
-                function isScrollableOverflow(overflowY) {
-                    return overflowY === 'scroll' || overflowY === 'auto' || overflowY === 'overlay';
-                }
-
-                // Use > 1 CSS px tolerance so fractional DPR subpixel scroll offsets (e.g. 0.333px)
-                // at the top of a page never falsely block pull-to-refresh.
-                function isDocumentScrolled() {
-                    try {
-                        if ((window.scrollY && window.scrollY > 1) ||
-                            (window.pageYOffset && window.pageYOffset > 1) ||
-                            (document.scrollingElement && document.scrollingElement.scrollTop > 1) ||
-                            (document.documentElement && document.documentElement.scrollTop > 1) ||
-                            (document.body && document.body.scrollTop > 1)) {
-                            return true;
-                        }
-                    } catch (_) {}
-                    return false;
-                }
-
-                function isDocumentOrActiveContainerScrolled() {
-                    try {
-                        if (isDocumentScrolled()) return true;
-                        if (__scrollableTarget && __scrollableTarget.isConnected && __scrollableTarget.scrollTop > 1) {
-                            return true;
-                        }
-                    } catch (_) {}
-                    return false;
-                }
-
                 /**
                  * Walk up from element or inspect composedPath to find the nearest scrollable container
                  * that has actual overflow content (scrollHeight > clientHeight).
@@ -227,29 +196,21 @@ class TouchBridge {
                         if (path && path.length > 0) {
                             for (var i = 0; i < path.length; i++) {
                                 var node = path[i];
-                                if (!node || !(node instanceof HTMLElement)) continue;
-                                if (node === document.body || node === document.documentElement) {
-                                    if (node.scrollTop > 1) return node;
-                                    continue;
-                                }
+                                if (!node || node === document.body || node === document.documentElement || !(node instanceof HTMLElement)) continue;
                                 var s = window.getComputedStyle(node);
-                                if (isScrollableOverflow(s.overflowY) &&
-                                    node.scrollHeight > node.clientHeight + 1) {
+                                if ((s.overflowY === 'scroll' || s.overflowY === 'auto') &&
+                                    node.scrollHeight > node.clientHeight) {
                                     return node;
                                 }
                             }
                         }
                     } catch (_) {}
                     var p = el;
-                    while (p && p !== document.documentElement) {
+                    while (p && p !== document.body && p !== document.documentElement) {
                         try {
-                            if (p === document.body) {
-                                if (p.scrollTop > 1) return p;
-                                break;
-                            }
                             var s2 = window.getComputedStyle(p);
-                            if (isScrollableOverflow(s2.overflowY) &&
-                                p.scrollHeight > p.clientHeight + 1) {
+                            if ((s2.overflowY === 'scroll' || s2.overflowY === 'auto') &&
+                                p.scrollHeight > p.clientHeight) {
                                 return p;
                             }
                         } catch (_) {}
@@ -264,14 +225,13 @@ class TouchBridge {
                  */
                 function evaluatePullBlock(el, path) {
                     try {
-                        if (isErudaOrDevTools(el, path) || isDocumentOrActiveContainerScrolled()) {
+                        if (isErudaOrDevTools(el, path)) {
                             return true;
                         }
 
                         var docStyle = window.getComputedStyle(document.documentElement);
                         var bodyStyle = document.body ? window.getComputedStyle(document.body) : null;
-                        var bodyIsScrollable = !!(bodyStyle && isScrollableOverflow(bodyStyle.overflowY) && document.body.scrollHeight > document.body.clientHeight + 1);
-                        if ((docStyle.overflowY === 'hidden' && !bodyIsScrollable) || (bodyStyle && bodyStyle.overflowY === 'hidden')) {
+                        if (docStyle.overflowY === 'hidden' || (bodyStyle && bodyStyle.overflowY === 'hidden')) {
                             return true;
                         }
                         var docOverscroll = docStyle.overscrollBehaviorY || docStyle.overscrollBehavior;
@@ -286,34 +246,29 @@ class TouchBridge {
                                 if (!node || !(node instanceof HTMLElement)) continue;
                                 var tag = (node.tagName || '').toLowerCase();
                                 if (tag === 'video' || tag === 'audio') return true;
-                                if ((node === document.body || node === document.documentElement) && node.scrollTop > 1) return true;
                                 var s = window.getComputedStyle(node);
                                 var ob = s.overscrollBehaviorY || s.overscrollBehavior;
                                 if (ob === 'none' || ob === 'contain') return true;
-                                if (isScrollableOverflow(s.overflowY) &&
-                                    node.scrollHeight > node.clientHeight + 1 && node.scrollTop > 1) {
+                                if ((s.overflowY === 'scroll' || s.overflowY === 'auto') &&
+                                    node.scrollHeight > node.clientHeight && node.scrollTop > 0) {
                                     return true;
                                 }
                             }
                         }
 
                         if (el) {
-                            if (el.closest('video, audio, [data-pagelet*="Reel"], [aria-label*="Reel"], ytd-reel-video-renderer, reel-player-overlay-renderer')) {
+                            if (el.closest('video, audio, [role="feed"], [data-pagelet*="Reel"], [aria-label*="Reel"], [class*="reel" i], [class*="Reel"], [class*="Shorts" i], [class*="shorts" i]')) {
                                 return true;
                             }
                             var p = el;
-                            while (p) {
-                                if (p === document.body || p === document.documentElement) {
-                                    if (p.scrollTop > 1) return true;
-                                    break;
-                                }
+                            while (p && p !== document.body && p !== document.documentElement) {
                                 var s2 = window.getComputedStyle(p);
                                 var ob2 = s2.overscrollBehaviorY || s2.overscrollBehavior;
                                 if (ob2 === 'none' || ob2 === 'contain') {
                                     return true;
                                 }
-                                if (isScrollableOverflow(s2.overflowY) &&
-                                    p.scrollHeight > p.clientHeight + 1 && p.scrollTop > 1) {
+                                if ((s2.overflowY === 'scroll' || s2.overflowY === 'auto') &&
+                                    p.scrollHeight > p.clientHeight && p.scrollTop > 0) {
                                     return true;
                                 }
                                 p = p.parentElement;
@@ -333,51 +288,14 @@ class TouchBridge {
                     return false;
                 }
 
-                function sendPtrAllowed(allowed) {
-                    if (!postTouchMsg({ type: 'ptr', allowed: !!allowed })) {
-                        if (window.OnyxTouchBridge && typeof window.OnyxTouchBridge.setPullToRefreshAllowed === 'function') {
-                            window.OnyxTouchBridge.setPullToRefreshAllowed(!!allowed);
-                        }
-                    }
-                }
-
-                // Passive capturing scroll listener keeps native isPullToRefreshAllowed synchronized
-                // in real time across document and inner SPA scroll containers BEFORE the next touchstart.
-                // Momentum scrolls settling back to y=0 after touchend always re-allow PTR.
-                window.addEventListener('scroll', function(e) {
-                    try {
-                        var t = e && e.target;
-                        var targetScrolled = (t && t !== document && t !== window && typeof t.scrollTop === 'number' && t.scrollTop > 1);
-                        if (targetScrolled || isDocumentOrActiveContainerScrolled() || isErudaExpanded()) {
-                            if (__isTouching) {
-                                __ptrBlockedForGesture = true;
-                            }
-                            sendPtrAllowed(false);
-                        } else if (!__isTouching || !__ptrBlockedForGesture) {
-                            __ptrBlockedForGesture = false;
-                            sendPtrAllowed(true);
-                        }
-                    } catch (_) {}
-                }, { passive: true, capture: true });
-
                 document.addEventListener('touchstart', function(e) {
                     try {
-                        if (__clearTimer) {
-                            clearTimeout(__clearTimer);
-                            __clearTimer = null;
-                        }
-                        __isTouching = true;
+                        __directionLocked = false;
                         __scrollableTarget = null;
                         if (!e.touches || e.touches.length === 0) return;
-                        if (e.touches.length > 1) {
-                            __ptrBlockedForGesture = true;
-                            sendPtrAllowed(false);
-                            return;
-                        }
                         var t = e.touches[0];
                         __touchStartY = t.clientY;
                         __touchStartX = t.clientX;
-                        __lastTouchY = t.clientY;
                         var path = (e.composedPath && typeof e.composedPath === 'function') ? e.composedPath() : null;
                         var el = document.elementFromPoint(t.clientX, t.clientY);
 
@@ -397,8 +315,11 @@ class TouchBridge {
 
                         // ── 1. Evaluate Pull-To-Refresh Eligibility (static checks) ─────
                         var blocked = evaluatePullBlock(el, path);
-                        __ptrBlockedForGesture = blocked;
-                        sendPtrAllowed(!blocked);
+                        if (!postTouchMsg({ type: 'ptr', allowed: !blocked })) {
+                            if (window.OnyxTouchBridge && typeof window.OnyxTouchBridge.setPullToRefreshAllowed === 'function') {
+                                window.OnyxTouchBridge.setPullToRefreshAllowed(!blocked);
+                            }
+                        }
 
                         // ── 2. Interactive Element Metadata Extraction ────────────────────
                         if (!el) return;
@@ -447,52 +368,51 @@ class TouchBridge {
                     } catch (err) {}
                 }, { passive: true, capture: true });
 
-                // ── touchmove: continuous direction-aware & scroll-position pull-to-refresh gate ─────
+                // ── touchmove: direction-aware pull-to-refresh gate ─────────────────────
+                // This is the primary fix for "scroll-up triggers pull-to-refresh" bug.
+                // Direction is determined here (not on touchstart, where it's unknown).
                 document.addEventListener('touchmove', function(e) {
                     try {
-                        if (__ptrBlockedForGesture || !e.touches || e.touches.length === 0) return;
-                        if (e.touches.length > 1) {
-                            __ptrBlockedForGesture = true;
-                            sendPtrAllowed(false);
-                            return;
-                        }
-                        var curY = e.touches[0].clientY;
-                        var curX = e.touches[0].clientX;
-                        var deltaY = curY - __touchStartY;
-                        var deltaX = curX - __touchStartX;
-                        var stepY = curY - __lastTouchY;
-                        __lastTouchY = curY;
+                        if (__directionLocked || !e.touches || e.touches.length === 0) return;
+                        var deltaY = e.touches[0].clientY - __touchStartY;
+                        var deltaX = e.touches[0].clientX - __touchStartX;
+                        // Require meaningful vertical movement before locking direction
+                        if (Math.abs(deltaY) < 6) return;
+                        __directionLocked = true;
 
-                        if (isErudaExpanded() || isDocumentOrActiveContainerScrolled()) {
-                            __ptrBlockedForGesture = true;
-                            sendPtrAllowed(false);
-                            return;
-                        }
+                        // Horizontal swipe — don't interfere with pull-to-refresh
+                        if (Math.abs(deltaX) > Math.abs(deltaY)) return;
 
-                        // Any net upward movement (scrolling down the page) or dominant horizontal swipe
-                        // before a downward drag has committed blocks PTR for the entire gesture.
-                        if (deltaY < -8 ||
-                            (deltaY < 16 && stepY < -8) ||
-                            (deltaY < 16 && Math.abs(deltaX) > 10 && Math.abs(deltaX) > Math.abs(deltaY))) {
-                            __ptrBlockedForGesture = true;
-                            sendPtrAllowed(false);
+                        var bridge = window.OnyxTouchBridge;
+                        var hasWebMessage = window.onyxTouchBridge && typeof window.onyxTouchBridge.postMessage === 'function';
+                        if (!hasWebMessage && (!bridge || typeof bridge.setPullToRefreshAllowed !== 'function')) return;
+
+                        if (deltaY < 0) {
+                            // Swiping UP — pull-to-refresh requires a downward gesture, block it
+                            if (!postTouchMsg({ type: 'ptr', allowed: false })) {
+                                bridge.setPullToRefreshAllowed(false);
+                            }
+                        } else {
+                            // Swiping DOWN — block if an inner scrollable container is mid-scroll or if DevTools panel is expanded
+                            if (isErudaExpanded() || (__scrollableTarget && __scrollableTarget.scrollTop > 0)) {
+                                if (!postTouchMsg({ type: 'ptr', allowed: false })) {
+                                    bridge.setPullToRefreshAllowed(false);
+                                }
+                            }
                         }
                     } catch (_) {}
                 }, { passive: true, capture: true });
 
-                function handleTouchFinish() {
-                    __isTouching = false;
-                    __ptrBlockedForGesture = false;
-                    var isScrolled = isDocumentOrActiveContainerScrolled();
+                document.addEventListener('touchend', function() {
+                    __directionLocked = false;
                     __scrollableTarget = null;
-                    if (isErudaExpanded() || isScrolled) {
-                        sendPtrAllowed(false);
-                    } else {
-                        sendPtrAllowed(true);
+                    if (isErudaExpanded()) return;
+                    if (!postTouchMsg({ type: 'ptr', allowed: true })) {
+                        if (window.OnyxTouchBridge && typeof window.OnyxTouchBridge.setPullToRefreshAllowed === 'function') {
+                            window.OnyxTouchBridge.setPullToRefreshAllowed(true);
+                        }
                     }
-                    if (__clearTimer) clearTimeout(__clearTimer);
-                    __clearTimer = setTimeout(function() {
-                        __clearTimer = null;
+                    setTimeout(function() {
                         if (isErudaExpanded()) return;
                         if (!postTouchMsg({ type: 'cleared' })) {
                             if (window.OnyxTouchBridge) {
@@ -500,10 +420,23 @@ class TouchBridge {
                             }
                         }
                     }, 800);
-                }
+                }, { passive: true });
 
-                document.addEventListener('touchend', handleTouchFinish, { passive: true });
-                document.addEventListener('touchcancel', handleTouchFinish, { passive: true });
+                document.addEventListener('touchcancel', function() {
+                    __directionLocked = false;
+                    __scrollableTarget = null;
+                    if (isErudaExpanded()) return;
+                    if (!postTouchMsg({ type: 'ptr', allowed: true })) {
+                        if (window.OnyxTouchBridge && typeof window.OnyxTouchBridge.setPullToRefreshAllowed === 'function') {
+                            window.OnyxTouchBridge.setPullToRefreshAllowed(true);
+                        }
+                    }
+                    if (!postTouchMsg({ type: 'cleared' })) {
+                        if (window.OnyxTouchBridge) {
+                            window.OnyxTouchBridge.onTouchCleared();
+                        }
+                    }
+                }, { passive: true });
             })();
         """
     }

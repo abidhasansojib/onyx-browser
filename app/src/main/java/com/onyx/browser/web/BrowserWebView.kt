@@ -72,7 +72,6 @@ class BrowserWebView @JvmOverloads constructor(
     @Volatile var currentLoadedUrl: String? = null
     @Volatile var isMainFrameDocumentLoaded: Boolean = false
     @Volatile var hasActiveMediaSubresource: Boolean = false
-    @Volatile var restoreCacheModeAfterLoad: Boolean = false
     @Volatile private var lastAppliedDesktopMode: Boolean? = null
     @Volatile private var lastAppliedScalePercent: Int = -1
 
@@ -104,18 +103,6 @@ class BrowserWebView @JvmOverloads constructor(
     var touchDownY: Float = 0f
         private set
     @Volatile private var lastTouchTimestamp: Long = 0L
-    @Volatile private var isTouchGestureActive: Boolean = false
-    @Volatile var hasScrolledDuringCurrentTouch: Boolean = false
-
-    fun beginTouchGestureForPtr() {
-        isTouchGestureActive = true
-        hasScrolledDuringCurrentTouch = scrollY > 0 || canScrollVertically(-1)
-    }
-
-    fun endTouchGestureForPtr() {
-        isTouchGestureActive = false
-        hasScrolledDuringCurrentTouch = false
-    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
@@ -125,19 +112,10 @@ class BrowserWebView @JvmOverloads constructor(
                 lastTouchX = event.x
                 lastTouchY = event.y
                 lastTouchTimestamp = System.currentTimeMillis()
-                isTouchGestureActive = true
-                hasScrolledDuringCurrentTouch = scrollY > 0 || canScrollVertically(-1)
             }
             MotionEvent.ACTION_MOVE -> {
                 lastTouchX = event.x
                 lastTouchY = event.y
-                if (scrollY > 0 || canScrollVertically(-1)) {
-                    hasScrolledDuringCurrentTouch = true
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                isTouchGestureActive = false
-                hasScrolledDuringCurrentTouch = false
             }
         }
         return super.onTouchEvent(event)
@@ -159,9 +137,6 @@ class BrowserWebView @JvmOverloads constructor(
     var onScrollChangedCallback: ((Int, Int, Int, Int) -> Unit)? = null
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
-        if (isTouchGestureActive && (t > 0 || t != oldt || l != oldl)) {
-            hasScrolledDuringCurrentTouch = true
-        }
         super.onScrollChanged(l, t, oldl, oldt)
         onScrollChangedCallback?.invoke(l, t, oldl, oldt)
     }
@@ -374,25 +349,11 @@ class BrowserWebView @JvmOverloads constructor(
         isScrollbarFadingEnabled = true
 
 
-        // Warm system Chromium version before building User-Agent or Document-Start scripts
-        UserAgentManager.getSystemChromiumVersion(context)
-
         // Apply UA Spoofer, Network-Level Client Hints, and all persisted settings
+        settings.userAgentString = getBaseUserAgent(prefs)
         val isGlobalDesktop = prefs.isDesktopMode || prefs.userAgentSpoofTemplate in UserAgentManager.DESKTOP_KEYS
-        settings.userAgentString = if (isGlobalDesktop && prefs.userAgentSpoofTemplate !in UserAgentManager.DESKTOP_KEYS) {
-            desktopUserAgent
-        } else {
-            getBaseUserAgent(prefs)
-        }
         isDesktopMode = isGlobalDesktop
         isDesktopModeExplicitlyToggled = false
-        lastAppliedDesktopMode = isGlobalDesktop
-        lastAppliedSpoofTemplate = prefs.userAgentSpoofTemplate
-        if (isGlobalDesktop) {
-            val scalePercent = DesktopModeManager.calculateDesktopScalePercent(context)
-            setInitialScale(scalePercent)
-            lastAppliedScalePercent = scalePercent
-        }
         DesktopModeManager.applyClientHintsMetadata(
             settings = settings,
             isDesktopMode = isGlobalDesktop,
@@ -756,17 +717,6 @@ class BrowserWebView @JvmOverloads constructor(
     }
 
     /**
-     * Initializes desktop mode state on a newly created WebView before WebViewClients are attached.
-     * Configures UA, Client Hints, and initial scale without mutating global per-site preferences
-     * or prematurely triggering loadUrl/reload.
-     */
-    fun initializeDesktopMode(enabled: Boolean, explicit: Boolean, initialUrl: String = "") {
-        isDesktopMode = enabled
-        isDesktopModeExplicitlyToggled = explicit
-        applyUserAgentForUrl(initialUrl, forceRefreshLayout = false)
-    }
-
-    /**
      * Sets desktop mode for this active tab and remembers the preference for the website's domain and subdomains.
      */
     fun setDesktopMode(enabled: Boolean, pageUrl: String? = null) {
@@ -782,10 +732,6 @@ class BrowserWebView @JvmOverloads constructor(
 
         isDesktopMode = enabled
         isDesktopModeExplicitlyToggled = true
-        if (targetUrl.isNotBlank() && !isSyntheticOrDataUrl(targetUrl)) {
-            currentLoadedUrl = targetUrl
-            pendingMainFrameUrl = targetUrl
-        }
         (context as? com.onyx.browser.MainActivity)?.tabManager?.recordTabDesktopMode(tabId, enabled)
         applyUserAgentForUrl(targetUrl, forceRefreshLayout = true)
     }
@@ -806,17 +752,9 @@ class BrowserWebView @JvmOverloads constructor(
     }
 
     fun onSiteSettingsChanged() {
-        val prevDesktop = isDesktopMode
         resetDesktopModeExplicitOverride()
         syncCustomBlockedElementsOnCurrentPage()
-        val currentUrl = this.url ?: ""
-        val wantsDesktop = isDesktopModeEnabledForCurrentPage()
-        val targetUrl = if (wantsDesktop != prevDesktop && currentUrl.isNotBlank() && !isSyntheticOrDataUrl(currentUrl)) {
-            if (wantsDesktop) resolveDesktopUrl(currentUrl) else resolveMobileUrl(currentUrl)
-        } else {
-            currentUrl
-        }
-        applyUserAgentForUrl(targetUrl, forceRefreshLayout = true)
+        applyUserAgentForUrl(this.url ?: "", forceRefreshLayout = true)
     }
 
     fun syncCustomBlockedElementsOnCurrentPage() {
@@ -1027,41 +965,27 @@ class BrowserWebView @JvmOverloads constructor(
         }
         
         settings.userAgentString = targetUa
-
+        
         if (forceRefreshLayout) {
             val current = this.url
-            val targetLoadUrl = when {
-                urlString.isNotBlank() && !isSyntheticOrDataUrl(urlString) -> urlString
-                !current.isNullOrBlank() && !isSyntheticOrDataUrl(current) -> current
-                else -> null
-            }
-            if (targetLoadUrl != null) {
-                // Always perform a fresh cache-bypassing loadUrl() instead of reload().
-                // WebView.reload() preserves the previous NavigationEntry's PageState (mobile zoom/scale)
-                // and can serve cached mobile HTML/304 responses when cacheMode resets too early.
-                stopLoading()
-                pendingMainFrameUrl = targetLoadUrl
-                currentLoadedUrl = targetLoadUrl
-                isMainFrameDocumentLoaded = false
-                settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                restoreCacheModeAfterLoad = true
-                val headers = mutableMapOf(
-                    "Cache-Control" to "no-cache",
-                    "Pragma" to "no-cache"
-                )
-                if (prefs.isDoNotTrackEnabled) {
-                    headers["DNT"] = "1"
-                }
-                super.loadUrl(targetLoadUrl, headers)
-                // Safety fallback if the navigation is cancelled before onPageFinished fires
-                postDelayed({
-                    if (restoreCacheModeAfterLoad) {
-                        restoreCacheModeAfterLoad = false
-                        try {
-                            settings.cacheMode = if (isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
-                        } catch (_: Throwable) {}
+            if (urlString.isNotBlank() && !isSyntheticOrDataUrl(urlString) && current != urlString) {
+                try {
+                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                    this.loadUrl(urlString)
+                } finally {
+                    post {
+                        settings.cacheMode = WebSettings.LOAD_DEFAULT
                     }
-                }, 6000L)
+                }
+            } else if (!current.isNullOrBlank() && !isSyntheticOrDataUrl(current)) {
+                try {
+                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                    this.reload()
+                } finally {
+                    post {
+                        settings.cacheMode = WebSettings.LOAD_DEFAULT
+                    }
+                }
             }
         }
     }

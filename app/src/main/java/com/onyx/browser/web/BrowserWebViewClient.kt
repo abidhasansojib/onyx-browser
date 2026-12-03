@@ -11,7 +11,6 @@ import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.onyx.browser.data.local.AppDatabase
@@ -1168,7 +1167,6 @@ open class BrowserWebViewClient(
             onyxWv?.clearSyntheticState()
             onyxWv?.clearUserScriptState()
             onyxWv?.touchBridge?.clear()
-            onyxWv?.hasScrolledDuringCurrentTouch = false
             onyxWv?.isDevToolsExpanded = false
             onyxWv?.isPageTranslationAuthorized = false
             onyxWv?.applyUserAgentForUrl(url)
@@ -1398,21 +1396,6 @@ open class BrowserWebViewClient(
                     finishedDomain.contains("login") || finishedDomain.contains("auth") || finishedDomain.contains("checkpoint")
             val isFinishedAuthOrMeta = isMetaDomain(finishedDomain) ||
                     isOAuthOrLoginProvider(finishedDomain) || isFinishedAuthFlowOnly
-
-            if (onyxWv?.restoreCacheModeAfterLoad == true) {
-                onyxWv.restoreCacheModeAfterLoad = false
-                try {
-                    onyxWv.settings.cacheMode = if (onyxWv.isIncognito) {
-                        WebSettings.LOAD_NO_CACHE
-                    } else {
-                        WebSettings.LOAD_DEFAULT
-                    }
-                } catch (_: Throwable) {}
-            }
-
-            if (!isSyntheticError && !isSyntheticData && onyxWv?.isDesktopModeEnabledForCurrentPage() == true) {
-                DesktopModeManager.enforceDesktopViewport(view)
-            }
 
             if (!isSyntheticError) {
                 injectOrRemoveCustomBlockedCss(view, effectiveUrl)

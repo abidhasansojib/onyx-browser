@@ -501,33 +501,17 @@ class TabCoordinator(
                 val savedDesktopMode = tabDesktopModeStates[tab.id]
                 val wasExplicit = tabDesktopModeExplicitToggles[tab.id] == true
                 if (savedDesktopMode != null && wasExplicit) {
-                    initializeDesktopMode(enabled = savedDesktopMode, explicit = true, initialUrl = tab.url)
+                    setDesktopMode(savedDesktopMode, tab.url)
                 } else {
                     val parentWv = tab.parentId?.let { webViewPool[it] }
-                    val prefs = com.onyx.browser.data.preferences.BrowserPreferences.getInstance(context)
-                    val key = if (tab.url.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(tab.url)) {
-                        prefs.getCanonicalDesktopKey(tab.url)
-                    } else {
-                        ""
-                    }
-                    val siteState = if (key.isNotBlank()) {
-                        prefs.getSiteDesktopModeState(key)
-                    } else {
-                        com.onyx.browser.data.preferences.SitePermissionState.ASK
-                    }
-                    when {
-                        siteState == com.onyx.browser.data.preferences.SitePermissionState.ALLOWED -> {
-                            initializeDesktopMode(enabled = true, explicit = false, initialUrl = tab.url)
-                        }
-                        siteState == com.onyx.browser.data.preferences.SitePermissionState.BLOCKED -> {
-                            initializeDesktopMode(enabled = false, explicit = false, initialUrl = tab.url)
-                        }
-                        parentWv != null && parentWv.isDesktopModeExplicitlyToggled -> {
-                            initializeDesktopMode(enabled = parentWv.isDesktopMode, explicit = true, initialUrl = tab.url)
-                            recordTabDesktopMode(tab.id, parentWv.isDesktopMode)
-                        }
-                        key.isNotBlank() && prefs.getEffectiveDesktopMode(key) -> {
-                            initializeDesktopMode(enabled = true, explicit = false, initialUrl = tab.url)
+                    if (parentWv != null && parentWv.isDesktopModeExplicitlyToggled) {
+                        setDesktopMode(parentWv.isDesktopMode, tab.url)
+                        recordTabDesktopMode(tab.id, parentWv.isDesktopMode)
+                    } else if (tab.url.isNotBlank() && !BrowserWebView.isSyntheticOrDataUrl(tab.url)) {
+                        val prefs = com.onyx.browser.data.preferences.BrowserPreferences.getInstance(context)
+                        val key = prefs.getCanonicalDesktopKey(tab.url)
+                        if (key.isNotBlank() && prefs.getEffectiveDesktopMode(key)) {
+                            setDesktopMode(true, tab.url)
                         }
                     }
                 }

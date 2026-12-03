@@ -109,12 +109,7 @@ class SiteShieldBottomSheet @JvmOverloads constructor(
                 var isScriptBlocked by remember { mutableStateOf(prefs.isScriptBlockingEnabledForDomain(domain)) }
                 var isCosmeticBlocked by remember { mutableStateOf(prefs.isBlockElementEnabled) }
                 var customBlockedCount by remember { mutableIntStateOf(prefs.getCustomBlockedSelectorsForDomain(domain).size) }
-                var isDesktopMode by remember {
-                    mutableStateOf(
-                        (activity as? com.onyx.browser.MainActivity)?.getActiveWebView()?.isDesktopModeEnabledForCurrentPage()
-                            ?: prefs.getEffectiveDesktopMode(domain)
-                    )
-                }
+                var isDesktopMode by remember { mutableStateOf(prefs.getEffectiveDesktopMode(domain)) }
                 var showClearDataDialog by remember { mutableStateOf(false) }
                 var showManageBlockedElementsSheet by remember { mutableStateOf(false) }
 
