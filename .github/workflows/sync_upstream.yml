@@ -1,9 +1,6 @@
 name: Sync Upstream Brave Repositories
 
 on:
-  schedule:
-    # Run once daily at 04:00 UTC to check for adblock-rust engine and filter list updates
-    - cron: '0 4 * * *'
   workflow_dispatch:
     inputs:
       force_lockfile_refresh:

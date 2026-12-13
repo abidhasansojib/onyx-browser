@@ -1,3 +1,6 @@
+> [!WARNING]
+> **Archived Project**: Onyx Browser is no longer actively maintained and this repository has been archived. Active browser development has moved to [**ModaFox Browser**](https://github.com/abidhasansojib/modafox-browser).
+
 <div align="center">
 
 <img src="docs/logo.png" alt="Onyx Browser Logo" width="128" height="128" style="border-radius: 28px;" />
